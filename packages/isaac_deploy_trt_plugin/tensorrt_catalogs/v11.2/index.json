@@ -1,0 +1,17 @@
+{
+  "cuda": "13.2",
+  "platforms": [
+    "dgx",
+    "orin",
+    "thor",
+    "x86"
+  ],
+  "supported_releases": [
+    "v11.0",
+    "v11.1",
+    "v11.2"
+  ],
+  "files": [
+    "tensorrt_layers_cuda132.json"
+  ]
+}

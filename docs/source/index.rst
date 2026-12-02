@@ -164,6 +164,7 @@ Documentation Map
    guides/graph
    guides/buffers
    guides/debugging
+   guides/optimization
 
 .. toctree::
    :caption: Semantic Data Annotations

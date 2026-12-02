@@ -265,3 +265,6 @@ isaac
 canonicalize
 canonicalized
 canonicalizing
+TensorRT
+UINT8
+INT32

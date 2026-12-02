@@ -1,0 +1,63 @@
+{
+  "cuda": "13.2",
+  "supported_releases": [
+    "v10.15"
+  ],
+  "onnx_unsupported": [
+    "AffineGrid",
+    "Bernoulli",
+    "BitShift",
+    "BitwiseAnd",
+    "BitwiseNot",
+    "BitwiseOr",
+    "BitwiseXor",
+    "CenterCropPad",
+    "Col2Im",
+    "Compress",
+    "ConcatFromSequence",
+    "ConvInteger",
+    "Det",
+    "DynamicQuantizeLinear",
+    "ImageDecoder",
+    "MatMulInteger",
+    "MaxRoiPool",
+    "MaxUnpool",
+    "MelWeightMatrix",
+    "Multinomial",
+    "NegativeLogLikelihoodLoss",
+    "Optional",
+    "OptionalGetElement",
+    "OptionalHasElement",
+    "QLinearConv",
+    "QLinearMatMul",
+    "RegexFullMatch",
+    "SequenceAt",
+    "SequenceConstruct",
+    "SequenceEmpty",
+    "SequenceErase",
+    "SequenceInsert",
+    "SequenceLength",
+    "SequenceMap",
+    "SoftmaxCrossEntropyLoss",
+    "SplitToSequence",
+    "StringConcat",
+    "StringNormalizer",
+    "StringSplit",
+    "TfIdfVectorizer",
+    "Unique"
+  ],
+  "platforms": {
+    "dgx": {
+      "tensorrt": "TensorRT 10.15+ (Spark/GB10) or TensorRT 11.x on DGX B200-class x86"
+    },
+    "orin": {
+      "tensorrt": "TensorRT 10.x from JetPack (TensorRT 11.2.1 does not support JetPack)"
+    },
+    "thor": {
+      "tensorrt": "TensorRT 10.13\u201310.15.x from JetPack (not TensorRT 11.2.1)"
+    },
+    "x86": {
+      "tensorrt": "TensorRT 10.13+ or 11.x (11.2.1 packages built against CUDA 13.3, compatible with CUDA 13.x)"
+    }
+  }
+}

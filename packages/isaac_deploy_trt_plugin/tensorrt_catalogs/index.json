@@ -1,0 +1,35 @@
+{
+  "cuda": "13.2",
+  "databases": [
+    {
+      "id": "v10.15",
+      "supported_releases": [
+        "v10.15"
+      ],
+      "dir": "v10.15"
+    },
+    {
+      "id": "v10.16",
+      "supported_releases": [
+        "v10.16"
+      ],
+      "dir": "v10.16"
+    },
+    {
+      "id": "v11.2",
+      "supported_releases": [
+        "v11.0",
+        "v11.1",
+        "v11.2"
+      ],
+      "dir": "v11.2"
+    }
+  ],
+  "release_to_database": {
+    "v10.15": "v10.15",
+    "v10.16": "v10.16",
+    "v11.0": "v11.2",
+    "v11.1": "v11.2",
+    "v11.2": "v11.2"
+  }
+}

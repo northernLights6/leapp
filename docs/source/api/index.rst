@@ -16,6 +16,7 @@ annotations.
    #     or annotate.input_tensors() / annotate.output_tensors()
    leapp.stop()
    leapp.compile_graph(visualize=True)
+   leapp.optimize_graph(trt_compatible=True)
 
 Graph lifecycle
 ===============
@@ -209,6 +210,69 @@ The method performs the complete pipeline:
 #. Generate ``{name}.png`` if ``visualize=True`` and Python 3.11 or later is
    running.
 #. Log graph statistics.
+
+``leapp.optimize_graph()``
+--------------------------
+
+Post-compile optimizations for the saved graph. Call after ``compile_graph()``.
+See :doc:`/guides/optimization` for the full workflow.
+
+Signature
+~~~~~~~~~
+
+.. code-block:: python
+
+   leapp.optimize_graph(
+       trt_compatible: bool = False,
+       trt_version: str | None = None,
+       validate: bool = True,
+       rtol: float = 1e-3,
+       atol: float = 1e-5,
+       strict: bool = True,
+   ) -> dict
+
+Parameters
+~~~~~~~~~~
+
+* ``trt_compatible`` (bool, optional): Rewrite exported ONNX files in the graph
+  output directory so TensorRT can parse them. Always applies UINT8
+  intermediate Cast, Resize ``antialias``, and rank-9 Reshape rewrites. Also
+  replaces each ONNX operator that the selected catalog marks unsupported with a
+  drop-in TensorRT plugin node named ``<Op>_TRT``. Requires
+  ``isaac_deploy_trt_plugin``. Updates YAML checksums for files that changed.
+  Graph input and output names, dtypes, and shapes are unchanged. Defaults to
+  ``False``.
+* ``trt_version`` (str, optional): TensorRT release whose operator catalog is
+  used, for example ``"10.16"``. ``"v10.16"`` also works. Defaults to ``None``,
+  which uses the minimal catalog (operators unsupported in any checked-in
+  release). The selected release is returned in ``trt_compatible`` and is not
+  written into model parameters.
+* ``validate`` (bool, optional): Rerun each changed ONNX model with the trace's
+  captured inputs and compare its outputs with the captured outputs. Defaults
+  to ``True``. This requires that ``optimize_graph()`` runs in the same Python
+  process as ``compile_graph()``.
+* ``rtol`` (float, optional): Relative output-comparison tolerance used by
+  optimization validation. Defaults to ``1e-3``.
+* ``atol`` (float, optional): Absolute output-comparison tolerance used by
+  optimization validation. Defaults to ``1e-5``.
+* ``strict`` (bool, optional): Raise when optimization validation finds a
+  mismatch or execution error. Defaults to ``True``.
+
+Behavior
+~~~~~~~~
+
+* Requires ``stop()`` and ``compile_graph()`` first (the graph YAML must exist
+  in the output directory).
+* Validates only ONNX files changed by an optimization pass. If captured trace
+  values are unavailable, logs a warning and skips that model.
+* A file that fails validation is restored to its compiled original, along
+  with its YAML checksum. Other files that pass are kept.
+* With no options enabled, logs a warning and returns ``{}``.
+* When every optimized ONNX model is supported by the selected catalog, returns
+  ``{"trt_compatible": ["10.16"]}`` (or ``["minimal"]`` when no release was
+  selected). The ``trt_compatible`` key is omitted when any model is not
+  supported, for example when it contains an operator with no plugin
+  replacement, such as ``SequenceLength``.
 
 ``GraphConfigs``
 ----------------
