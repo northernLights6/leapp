@@ -209,7 +209,17 @@ one graph. ``feedback_flow`` tensors stay as extra I/O (previous tick).
 Colliding input/output names rename the input to ``_in_<name>``.
 
 Weights stay external; ``.onnx.data`` files are **symlinked** next to the
-merged protobuf (does not load the 6 GB GR00T backbone into RAM).
+merged protobuf (does not load the 6 GB GR00T backbone into RAM). Tools that
+refuse linked data files, such as `onnx.checker.check_model(path)`, need real
+copies of the `.onnx.data` files next to the merged model.
+
+The merged graph declares one opset, the highest of its parts. A part that was
+exported at a lower opset is converted to it first with
+`onnx.version_converter`, so its nodes keep their meaning. Without that, for
+example, `ReduceMean` nodes from an opset-17 part (`axes` as an attribute)
+would be invalid in an opset-18 graph. This works on the protobuf only and
+does not load the weights. If the converter cannot handle a part, the merge
+logs a warning and keeps that part as it was.
 
 ```bash
 isaac_deploy_trt_plugin merge-pipeline EXPORTED.yaml -o pipeline.onnx
@@ -393,6 +403,11 @@ leapp.optimize_graph(trt_compatible=True, trt_version="10.16") # one release
 
 `optimize_graph()` uses the default `<Op>_TRT` plugin names. To choose other
 names, use the CLI `--plugin` option or the Python `plugins=` argument above.
+
+Its numerical check runs in ONNX Runtime, which cannot load plugin nodes. A file
+with plugin nodes is therefore checked on a copy where each plugin node is back
+to the op it replaced. That covers the rest of the graph but not the plugin
+nodes themselves, which only TensorRT can run.
 The full workflow, validation, and return value are in
 [`docs/source/guides/optimization.rst`](../../docs/source/guides/optimization.rst).
 ```

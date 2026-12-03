@@ -249,8 +249,10 @@ Parameters
   written into model parameters.
 * ``validate`` (bool, optional): Rerun each changed ONNX model with the trace's
   captured inputs and compare its outputs with the captured outputs. Defaults
-  to ``True``. This requires that ``optimize_graph()`` runs in the same Python
-  process as ``compile_graph()``.
+  to ``True``. A file with plugin nodes is checked with those nodes put back to
+  their original operators, since ONNX Runtime cannot run a plugin node. The
+  plugin nodes themselves are not covered. This requires that
+  ``optimize_graph()`` runs in the same Python process as ``compile_graph()``.
 * ``rtol`` (float, optional): Relative output-comparison tolerance used by
   optimization validation. Defaults to ``1e-3``.
 * ``atol`` (float, optional): Absolute output-comparison tolerance used by

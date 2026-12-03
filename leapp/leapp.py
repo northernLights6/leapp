@@ -247,8 +247,11 @@ def optimize_graph(
     and shapes are left unchanged. When optimization changes an ONNX file,
     it is re-run against the captured trace inputs and outputs. ``rtol``,
     ``atol``, and ``strict`` have the same meanings as in ``compile_graph``;
-    pass ``validate=False`` to skip this check. A numerical mismatch puts
-    that ONNX file and its YAML checksum back to the compiled original.
+    pass ``validate=False`` to skip this check. A file with plugin nodes is
+    checked with those nodes restored to their original ops, because only
+    TensorRT can run a plugin node, so the plugin nodes themselves are not
+    covered by the check. A numerical mismatch puts that ONNX file and its
+    YAML checksum back to the compiled original.
     Requires ``isaac_deploy_trt_plugin``.
 
     The returned dict contains ``trt_compatible`` mapped to a list of release
@@ -286,6 +289,7 @@ def optimize_graph(
             from isaac_deploy_trt_plugin.tensorrt_leapp_bundle import (
                 install_aligned_export,
                 rewrite_leapp_export_for_tensorrt,
+                stage_validation_models,
             )
         except ImportError as exc:
             _get_logger().fatal(
@@ -309,10 +313,12 @@ def optimize_graph(
                     f"Optimized ONNX for TensorRT: {', '.join(rewritten)}"
                 )
                 if validate:
-                    staged_paths = [
-                        os.path.join(result.staging_dir, filename)
-                        for filename in rewritten
-                    ]
+                    # ONNX Runtime cannot load TensorRT plugin nodes, so a file
+                    # with plugin nodes is validated on a copy whose plugin nodes
+                    # are back to their original ops.
+                    staged_paths = stage_validation_models(
+                        save_path, result.staging_dir, rewritten
+                    )
                     validated = manager.validate_optimized_onnx_models(
                         staged_paths,
                         rtol=rtol,

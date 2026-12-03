@@ -87,6 +87,15 @@ are ``rtol=1e-3`` and ``atol=1e-5``, which match ``compile_graph()``.
   back to the compiled original. Other files that pass are kept. With
   ``strict=True`` (the default), the call then raises.
 
+ONNX Runtime cannot load a TensorRT plugin node, so a file that contains plugin
+nodes is checked on a copy. In that copy each plugin node is put back to the
+operator it replaced, which the rewrite makes possible because it keeps every
+attribute. The check covers the rest of the rewritten graph. **It does not cover
+the plugin nodes themselves.** Only TensorRT can run those, so test them with
+your plugin implementation. The file that is installed keeps the plugin nodes.
+Without this step, any file with a plugin node would fail validation and be
+rolled back.
+
 Captured trace values exist only in the Python process that ran
 ``compile_graph()``. Run ``optimize_graph()`` in that same process, or pass
 ``validate=False``. Without captured values, a model is skipped with a warning.

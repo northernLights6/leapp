@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import onnx
 import yaml
-from onnx import compose, helper
+from onnx import compose, helper, version_converter
 
 from isaac_deploy_trt_plugin.prepare import (
     is_onnx_export,
@@ -80,6 +80,51 @@ def _topo_models(model_names: Sequence[str], data_flow: Mapping[str, Any]) -> Li
 def _load_model(path: str) -> onnx.ModelProto:
     """Load only the ONNX protobuf; keep large initializers external."""
     return onnx.load(path, load_external_data=False)
+
+
+def _default_opset(model: onnx.ModelProto) -> Optional[int]:
+    """Opset of the default ONNX domain, or ``None`` when the model has none."""
+    for imp in model.opset_import:
+        if imp.domain in ("", "ai.onnx"):
+            return imp.version
+    return None
+
+
+def _align_opset(
+    model: onnx.ModelProto, target: int, name: str
+) -> onnx.ModelProto:
+    """Convert ``model`` to ``target`` opset so merged nodes keep their meaning.
+
+    The merged graph declares one opset, the highest of its parts. A part
+    written for an older opset would otherwise be read under newer rules (for
+    example ``ReduceMean`` ``axes`` moved from an attribute to an input in
+    opset 18), which gives an invalid graph. Conversion works on the protobuf
+    only, so external weights are not loaded. When the converter cannot handle
+    a model, the model is kept as is and a warning explains the risk.
+    """
+    current = _default_opset(model)
+    if current is None or current >= target:
+        return model
+    before = set(_external_locations(model))
+    try:
+        converted = version_converter.convert_version(model, target)
+    except Exception as exc:  # converter raises a plain RuntimeError subclass
+        logger.warning(
+            "Could not convert %s from opset %d to %d (%s). It stays at opset %d, "
+            "so the merged graph (opset %d) may be invalid for it. Export every "
+            "node with the same opset to avoid this.",
+            name, current, target, exc, current, target,
+        )
+        return model
+    if set(_external_locations(converted)) != before:
+        logger.warning(
+            "Opset conversion of %s changed its external-data files; keeping the "
+            "original opset %d.",
+            name, current,
+        )
+        return model
+    logger.info("Converted %s from opset %d to %d before merge", name, current, target)
+    return converted
 
 
 def _iter_graphs(graph: onnx.GraphProto):
@@ -221,6 +266,7 @@ def merge_leapp_onnx_pipeline(
         )
 
     prefixed: Dict[str, onnx.ModelProto] = {}
+    raw_models: Dict[str, onnx.ModelProto] = {}
     opsets: List[int] = []
     ir_version = 0
     external_data_sources: Dict[str, str] = {}
@@ -256,10 +302,15 @@ def merge_leapp_onnx_pipeline(
                     f"External data for model {name!r} not found: {source}"
                 )
             external_data_sources[location] = source
+        raw_models[name] = raw
+        opset = _default_opset(raw)
+        if opset is not None:
+            opsets.append(opset)
+
+    target_opset = max(opsets) if opsets else 17
+    for name, raw in raw_models.items():
+        raw = _align_opset(raw, target_opset, name)
         ir_version = max(ir_version, raw.ir_version)
-        for imp in raw.opset_import:
-            if imp.domain in ("", "ai.onnx"):
-                opsets.append(imp.version)
         prefix = f"{name}__"
         try:
             prefixed[name] = compose.add_prefix(raw, prefix=prefix, inplace=False)
@@ -368,7 +419,7 @@ def merge_leapp_onnx_pipeline(
             raise ValueError(f"Merged graph missing pipeline output {name}")
         combined.output.append(item)
 
-    opset = max(opsets) if opsets else 17
+    opset = target_opset
     model = helper.make_model(
         combined,
         opset_imports=[helper.make_opsetid("", opset)],

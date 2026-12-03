@@ -312,5 +312,99 @@ class TestOptimizeGraph(unittest.TestCase):
             self.assertNotEqual(good.sha256sum, "old")
 
 
+    def test_plugin_replaced_model_is_validated_on_restored_copy(self):
+        try:
+            import isaac_deploy_trt_plugin.surgery  # noqa: F401
+            import onnxruntime  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("isaac_deploy_trt_plugin or onnxruntime is not installed")
+
+        import numpy as np
+        from leapp.backends.export_backend import SimplifiedONNXProgram
+
+        x = np.array([1, 2, 3, 4], dtype=np.uint32)
+        s = np.array([1, 1, 2, 2], dtype=np.uint32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _MANAGER.set_save_path(tmp)
+            _MANAGER.set_graph_name("opt_graph")
+            ExportManager.set_interpret_graph(False)
+            onnx_path = os.path.join(tmp, "shift.onnx")
+            graph = helper.make_graph(
+                # BitShift is listed unsupported by the minimal catalog and has a
+                # plugin replacement.
+                nodes=[helper.make_node(
+                    "BitShift", ["x", "s"], ["y"], name="shift0", direction="LEFT")],
+                name="shift",
+                inputs=[
+                    helper.make_tensor_value_info("x", TensorProto.UINT32, [4]),
+                    helper.make_tensor_value_info("s", TensorProto.UINT32, [4]),
+                ],
+                outputs=[helper.make_tensor_value_info("y", TensorProto.UINT32, [4])],
+            )
+            onnx.save(
+                helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)]),
+                onnx_path,
+            )
+            spec = {
+                "models": {
+                    "shift": {
+                        "parameters": {
+                            "model_path": "shift.onnx",
+                            "backend": "onnx",
+                            "md5sum": "old",
+                            "sha256sum": "old",
+                        }
+                    }
+                }
+            }
+            with open(os.path.join(tmp, "opt_graph.yaml"), "w", encoding="utf-8") as handle:
+                yaml.safe_dump(spec, handle)
+
+            node = type("Node", (), {})()
+            node.name = "shift"
+            node.model_path = onnx_path
+            node.md5sum = "old"
+            node.sha256sum = "old"
+            _MANAGER.nodes["shift"] = node
+            _MANAGER.detected_nodes = {
+                "shift": {"parameters": {"md5sum": "old", "sha256sum": "old"}}
+            }
+
+            seen_ops = []
+
+            def run_validation(paths, **kwargs):
+                # Stands in for the traced-output comparison: really runs every
+                # path it is given in ONNX Runtime, which cannot load plugin ops.
+                results = {}
+                for path in paths:
+                    seen_ops.append([n.op_type for n in onnx.load(path).graph.node])
+                    try:
+                        out = SimplifiedONNXProgram(path)(x, s)[0]
+                        results["shift"] = out.tolist() == [2, 4, 12, 16]
+                    except Exception as exc:  # noqa: BLE001
+                        results["shift"] = exc
+                return results, []
+
+            try:
+                with patch.object(
+                    _MANAGER, "validate_optimized_onnx_models", side_effect=run_validation
+                ):
+                    applied = optimize_graph(trt_compatible=True)
+            finally:
+                _MANAGER.nodes.pop("shift", None)
+                _MANAGER.detected_nodes = {}
+
+            self.assertEqual(applied["trt_compatible"], ["minimal"])
+            # validated with the original op, so ONNX Runtime could run it ...
+            self.assertEqual(seen_ops, [["BitShift"]])
+            # ... while the installed file holds the plugin node
+            installed = onnx.load(onnx_path)
+            self.assertEqual([n.op_type for n in installed.graph.node], ["BitShift_TRT"])
+            self.assertNotEqual(node.sha256sum, "old")
+            leftovers = [n for n in os.listdir(tmp) if n.startswith(".leapp_trt_opt_")]
+            self.assertEqual(leftovers, [])
+
+
 if __name__ == "__main__":
     unittest.main()

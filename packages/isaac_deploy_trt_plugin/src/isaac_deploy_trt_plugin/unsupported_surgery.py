@@ -17,6 +17,7 @@ become a plugin node. They stay in the graph and are still reported as blockers.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Dict, List, Mapping, Optional, Sequence, Union
 
 from isaac_deploy_trt_plugin.surgery import GraphLike, NodeLike
@@ -132,6 +133,7 @@ def rewrite_unsupported_onnx_ops(
     targets |= explicit
 
     rewritten: List[str] = []
+    replaced: Counter = Counter()
     for index, node in enumerate(list(graph.nodes)):
         if node.op not in targets or not _is_onnx_domain(node):
             continue
@@ -139,7 +141,13 @@ def rewrite_unsupported_onnx_ops(
         spec = plugin_spec_for_op(original, plugins)
         replace_node_with_plugin_op(node, spec)
         rewritten.append(node.name or f"{original}_{index}")
+        replaced[(original, spec.name)] += 1
         logger.debug("Replaced ONNX op %r with plugin %r", original, spec.name)
     if rewritten:
-        logger.info("Replaced TensorRT-unsupported ops with plugins: %s", rewritten)
+        # Do not claim the ops are unsupported: ``ops`` and ``plugins`` can force
+        # the replacement of ops that TensorRT already supports.
+        summary = ", ".join(
+            f"{op}->{plugin} x{count}" for (op, plugin), count in sorted(replaced.items())
+        )
+        logger.info("Replaced %d node(s) with TensorRT plugins: %s", len(rewritten), summary)
     return rewritten

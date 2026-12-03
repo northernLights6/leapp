@@ -19,13 +19,14 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 
 import onnx
 import yaml
 
 from isaac_deploy_trt_plugin.prepare import (
     copy_external_data,
+    external_data_locations,
     is_onnx_export,
     needs_tensorrt_rewrite,
     surgeon_ops_for_target,
@@ -398,6 +399,118 @@ def install_aligned_export(
         os.path.join(export_dir, os.path.basename(path))
         for path in result.yaml_paths
     ]
+
+
+def _iter_nodes(graph: onnx.GraphProto) -> Iterator[onnx.NodeProto]:
+    """Yield every node of ``graph`` and of its nested subgraphs."""
+    for node in graph.node:
+        yield node
+        for attr in node.attribute:
+            if attr.HasField("g"):
+                yield from _iter_nodes(attr.g)
+            for subgraph in attr.graphs:
+                yield from _iter_nodes(subgraph)
+
+
+def revert_plugin_nodes(rewritten: onnx.ModelProto, original: onnx.ModelProto) -> int:
+    """Put plugin nodes in ``rewritten`` back to the ops they replaced, in place.
+
+    A plugin replacement keeps the node's inputs and outputs and only changes
+    ``op_type`` (and adds plugin attributes), so each plugin node is found by
+    its first output tensor name in ``original``. Its ``op_type`` is restored and
+    every attribute the original node did not have is dropped. Other rewrites
+    (UINT8 Cast, Resize antialias, Reshape rank) are left in place.
+
+    Returns the number of restored nodes. The result runs in ONNX Runtime,
+    which cannot load the plugin ops. Only the plugin nodes themselves go
+    unchecked by that run.
+    """
+    originals: Dict[str, onnx.NodeProto] = {}
+    for node in _iter_nodes(original.graph):
+        if node.output and node.output[0]:
+            originals[node.output[0]] = node
+    restored = 0
+    for node in _iter_nodes(rewritten.graph):
+        if not node.output or node.output[0] not in originals:
+            continue
+        source = originals[node.output[0]]
+        if source.op_type == node.op_type or source.domain != node.domain:
+            continue
+        keep = {attr.name for attr in source.attribute}
+        kept = [attr for attr in node.attribute if attr.name in keep]
+        del node.attribute[:]
+        node.attribute.extend(kept)
+        node.op_type = source.op_type
+        restored += 1
+    return restored
+
+
+def _link_or_copy(src: str, dst: str) -> None:
+    """Hardlink ``src`` at ``dst``, or copy it when linking is not possible.
+
+    ONNX Runtime refuses symlinked external data, so a real file entry is
+    needed. A hardlink avoids copying large weights.
+    """
+    real = os.path.realpath(src)
+    if not os.path.isfile(real):
+        raise FileNotFoundError(f"External data file is missing: {src}")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.lexists(dst):
+        os.remove(dst)
+    try:
+        os.link(real, dst)
+    except OSError:
+        shutil.copy2(real, dst)
+
+
+def stage_validation_models(
+    export_dir: str,
+    staging_dir: str,
+    filenames: Sequence[str],
+) -> List[str]:
+    """Return runnable paths to validate the staged files in ``filenames``.
+
+    A staged file with plugin nodes cannot be loaded by ONNX Runtime. For such a
+    file this writes a copy under ``<staging_dir>/_validate`` with the plugin
+    nodes put back to their original ops (found in the compiled file in
+    ``export_dir``), and returns that copy. Other files are returned as staged.
+    The copy keeps the filename, so callers can still match it to its node, and
+    links the external weights next to it. ``install_aligned_export`` only
+    copies top-level files, so this directory is never installed. It is removed
+    with the staging directory.
+    """
+    paths: List[str] = []
+    validate_dir = os.path.join(staging_dir, "_validate")
+    for filename in filenames:
+        staged = os.path.join(staging_dir, filename)
+        original = os.path.join(export_dir, filename)
+        if not os.path.isfile(original):
+            paths.append(staged)
+            continue
+        rewritten = onnx.load(staged, load_external_data=False)
+        restored = revert_plugin_nodes(
+            rewritten, onnx.load(original, load_external_data=False)
+        )
+        if not restored:
+            paths.append(staged)
+            continue
+        os.makedirs(validate_dir, exist_ok=True)
+        target = os.path.join(validate_dir, filename)
+        onnx.save(rewritten, target)
+        for location in sorted(external_data_locations(rewritten)):
+            if os.path.isabs(location):
+                continue
+            _link_or_copy(
+                os.path.join(staging_dir, location),
+                os.path.join(validate_dir, location),
+            )
+        _emit(
+            "info",
+            f"Validating {filename} with {restored} plugin node(s) restored to "
+            "their original ops. The plugin nodes themselves are not run.",
+        )
+        paths.append(target)
+    return paths
 
 
 def rewrite_leapp_export_for_tensorrt(

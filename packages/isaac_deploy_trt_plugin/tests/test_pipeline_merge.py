@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import onnx
@@ -66,6 +67,56 @@ def _write_chain_export(tmp: str) -> str:
             "post": {
                 "inputs": [{"name": "h", "dtype": "float32", "shape": [2]}],
                 "outputs": [{"name": "y", "dtype": "float32", "shape": [2]}],
+                "parameters": {"model_path": "post.onnx", "backend": "onnx"},
+            },
+        },
+        "pipeline": {
+            "data_flow": {"pre/h": ["post/h"]},
+            "feedback_flow": {},
+            "inputs": {"pre": ["x"]},
+            "outputs": {"post": ["y"]},
+        },
+    }
+    path = os.path.join(tmp, "exported.yaml")
+    with open(path, "w", encoding="utf-8") as handle:
+        yaml.safe_dump(spec, handle)
+    return path
+
+
+def _reduce_mean_opset17_model() -> onnx.ModelProto:
+    # ``axes`` is an attribute here. From opset 18 it is an input instead.
+    graph = helper.make_graph(
+        nodes=[helper.make_node("ReduceMean", ["x"], ["h"], name="mean0", axes=[1], keepdims=1)],
+        name="mean",
+        inputs=[helper.make_tensor_value_info("x", TensorProto.FLOAT, [2, 3])],
+        outputs=[helper.make_tensor_value_info("h", TensorProto.FLOAT, [2, 1])],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+
+
+def _relu_opset18_model() -> onnx.ModelProto:
+    graph = helper.make_graph(
+        nodes=[helper.make_node("Relu", ["h"], ["y"], name="relu0")],
+        name="relu",
+        inputs=[helper.make_tensor_value_info("h", TensorProto.FLOAT, [2, 1])],
+        outputs=[helper.make_tensor_value_info("y", TensorProto.FLOAT, [2, 1])],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+
+
+def _write_mixed_opset_export(tmp: str) -> str:
+    onnx.save(_reduce_mean_opset17_model(), os.path.join(tmp, "pre.onnx"))
+    onnx.save(_relu_opset18_model(), os.path.join(tmp, "post.onnx"))
+    spec = {
+        "models": {
+            "pre": {
+                "inputs": [{"name": "x", "dtype": "float32", "shape": [2, 3]}],
+                "outputs": [{"name": "h", "dtype": "float32", "shape": [2, 1]}],
+                "parameters": {"model_path": "pre.onnx", "backend": "onnx"},
+            },
+            "post": {
+                "inputs": [{"name": "h", "dtype": "float32", "shape": [2, 1]}],
+                "outputs": [{"name": "y", "dtype": "float32", "shape": [2, 1]}],
                 "parameters": {"model_path": "post.onnx", "backend": "onnx"},
             },
         },
@@ -284,6 +335,56 @@ class TestOnnxPipelineMerge(unittest.TestCase):
             with self.assertRaises(ValueError) as raised:
                 merge_leapp_onnx_pipeline(yaml_path)
             self.assertIn("policy (jit)", str(raised.exception))
+
+
+    def test_mixed_opsets_are_aligned_before_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = merge_leapp_onnx_pipeline(_write_mixed_opset_export(tmp))
+            self.assertEqual(
+                {imp.version for imp in result.model.opset_import if imp.domain in ("", "ai.onnx")},
+                {18},
+            )
+            # Valid under opset 18: ``axes`` moved from an attribute to a second input.
+            onnx.checker.check_model(result.model)
+            mean = [n for n in result.model.graph.node if n.op_type == "ReduceMean"]
+            self.assertEqual(len(mean), 1)
+            self.assertEqual(len(mean[0].input), 2)
+            self.assertFalse(any(a.name == "axes" for a in mean[0].attribute))
+
+            try:
+                import onnxruntime as ort
+            except ImportError:
+                return
+            session = ort.InferenceSession(
+                result.model.SerializeToString(),
+                providers=["CPUExecutionProvider"],
+            )
+            x = np.array([[1.0, -5.0, 1.0], [2.0, 4.0, 6.0]], dtype=np.float32)
+            out = session.run(["y"], {"x": x})[0]
+            np.testing.assert_allclose(out, np.maximum(x.mean(axis=1, keepdims=True), 0.0))
+
+    def test_opset_conversion_failure_warns_and_keeps_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yaml_path = _write_mixed_opset_export(tmp)
+            with mock.patch(
+                "isaac_deploy_trt_plugin.pipeline_merge.version_converter.convert_version",
+                side_effect=RuntimeError("no adapter"),
+            ):
+                with self.assertLogs("isaac_deploy_trt_plugin.pipeline_merge", level="WARNING") as logs:
+                    result = merge_leapp_onnx_pipeline(yaml_path)
+            self.assertTrue(any("Could not convert pre from opset 17 to 18" in m for m in logs.output))
+            mean = [n for n in result.model.graph.node if n.op_type == "ReduceMean"]
+            self.assertTrue(any(a.name == "axes" for a in mean[0].attribute))
+
+    def test_same_opset_is_not_converted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yaml_path = _write_chain_export(tmp)
+            with mock.patch(
+                "isaac_deploy_trt_plugin.pipeline_merge.version_converter.convert_version",
+                side_effect=AssertionError("converter must not run for equal opsets"),
+            ):
+                result = merge_leapp_onnx_pipeline(yaml_path)
+            onnx.checker.check_model(result.model)
 
 
 if __name__ == "__main__":

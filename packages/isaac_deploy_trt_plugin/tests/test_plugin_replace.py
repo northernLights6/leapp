@@ -86,6 +86,30 @@ class PluginReplacementTests(_GraphSurgeonTest):
         self.assertEqual(graph.nodes[0].op, "BitShift")
         self.assertEqual(rewrite_unsupported_onnx_ops(graph, ops=["BitShift"]), ["shift0"])
 
+    def test_log_reports_ops_and_does_not_claim_unsupported(self):
+        logger_name = "isaac_deploy_trt_plugin.unsupported_surgery"
+
+        graph = ogs.load_graph(_shift_model())
+        with self.assertLogs(logger_name, level="INFO") as logs:
+            rewrite_unsupported_onnx_ops(graph)
+        self.assertEqual(
+            logs.output,
+            [f"INFO:{logger_name}:Replaced 1 node(s) with TensorRT plugins: "
+             "BitShift->BitShift_TRT x1"],
+        )
+
+        # Forcing a TensorRT-supported op must not be described as unsupported.
+        model = _model([
+            helper.make_node("Abs", ["x"], ["a"], name="abs0"),
+            helper.make_node("Abs", ["a"], ["y"], name="abs1"),
+        ])
+        graph = ogs.load_graph(model)
+        with self.assertLogs(logger_name, level="INFO") as logs:
+            rewrite_unsupported_onnx_ops(graph, plugins={"Abs": "MyAbs"})
+        message = logs.records[0].getMessage()
+        self.assertIn("Abs->MyAbs x2", message)
+        self.assertNotIn("unsupported", message.lower())
+
     def test_custom_plugin_name_version_namespace_and_attrs(self):
         graph = ogs.load_graph(_shift_model())
         plugins = {
